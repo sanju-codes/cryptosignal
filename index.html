@@ -6,8 +6,7 @@
 <header class="top"><div><h1><span>SANJU AI</span> / NEURAL FORECAST</h1><p class="muted">15-minute multi-task neural network · Experimental research mode</p></div><div class="status" id="status">● STARTING</div></header>
 <div class="row controls" style="margin:18px 0"><span class="muted">Market data: Binance public candles + live trades</span><button id="refresh">↻ Retrain AI models</button></div><p class="muted" id="stream">Live stream: connecting…</p>
 <h2>AI next 15-minute prediction</h2><p class="muted">Model learns from sequences of raw OHLCV candle behaviour. No RSI, EMA, ATR or indicator-based trade rules.</p><section class="grid" id="forecasts"><article class="card">Training neural models…</article></section>
-<h2>Mock trade booking · Paper mode</h2><section class="grid"><article class="card"><b>Virtual account</b><div class="metrics"><div class="metric"><small>Virtual balance</small><b>$10,000.00</b></div><div class="metric"><small>Open positions</small><b id="count">0</b></div><div class="metric"><small>Unrealized P&amp;L</small><b id="upnl">$0.00</b></div><div class="metric"><small>Closed P&amp;L</small><b id="cpnl">$0.00</b></div></div>
-<div class="trade-form"><label>Pair<select id="pair"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select></label><label>Side<select id="side"><option>BUY</option><option>SELL</option></select></label><label>Quantity (coin)<input id="qty" type="number" value="0.001" min="0.000001" step="any"></label><label>Leverage<select id="leverage"><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option><option>20</option></select></label><label>Stop loss<input id="sl" type="number" placeholder="AI stop price"></label><label class="wide">Take profit<input id="tp" type="number" placeholder="AI target price"></label></div><div class="metrics"><div class="metric"><small>Estimated profit at target</small><b id="estProfit">—</b></div><div class="metric"><small>Estimated loss at stop</small><b id="estLoss">—</b></div><div class="metric"><small>Required margin</small><b id="estMargin">—</b></div><div class="metric"><small>ROI on margin at target</small><b id="estRoi">—</b></div></div><p><button id="book">Book mock trade</button> <button id="notify">Enable notifications</button></p><p class="muted" id="msg">No real orders or API keys. Select “Load AI setup” on a forecast card.</p></article><article class="card"><b>Open mock positions</b><div id="positions" class="muted">No open positions.</div></article></section><h2>Saved mock trade history</h2><article class="card"><div id="history" class="muted">No completed trades yet.</div></article>
+<h2>AI-only automatic mock trading</h2><section class="grid"><article class="card"><b>AI decision account · Paper mode</b><div class="metrics"><div class="metric"><small>Virtual balance</small><b id="balance">$10,000.00</b></div><div class="metric"><small>Open positions</small><b id="count">0</b></div><div class="metric"><small>Unrealized P&amp;L</small><b id="upnl">$0.00</b></div><div class="metric"><small>Closed P&amp;L</small><b id="cpnl">$0.00</b></div></div><p class="muted">AI alone chooses BUY / SELL / HOLD, entry, stop-loss and target. It opens a mock trade only after a completed 15-minute candle decision. Risk per trade: 1% of virtual balance. Leverage: AI-managed, capped at 5x.</p><p><button id="notify">Enable WIN/LOSS notifications</button></p><p class="muted" id="msg">Waiting for the first completed-candle AI decision. No real orders are sent.</p><div id="decisionLog" class="position">No AI trade decisions yet.</div></article><article class="card"><b>Open AI mock positions</b><div id="positions" class="muted">No open positions.</div></article></section><h2>Saved mock trade history</h2><article class="card"><div id="history" class="muted">No completed trades yet.</div></article>
 <div class="notice"><b>Model transparency:</b> A small neural network is trained in this browser on recent historical candle sequences. It predicts next-candle direction and return, and reports a chronological holdout score. This is experimental, not a guaranteed forecast or proven profitable AI. Model weights stay in this browser session. Mock trades only.</div><footer>Static GitHub Pages · Browser tab must remain open for live updates · Binance public market data</footer>
 </main><script>
 "use strict";
@@ -17,7 +16,7 @@ try{const saved=JSON.parse(localStorage.getItem(STORE_KEY)||"{}");if(Array.isArr
 function persist(){try{localStorage.setItem(STORE_KEY,JSON.stringify({open,closed,updatedAt:new Date().toISOString()}))}catch(e){$("msg").textContent="Storage error: browser storage unavailable or full."}}
 function notifyResult(title,body){if("Notification" in window&&Notification.permission==="granted"){try{new Notification(title,{body})}catch(e){}}}
 const $=id=>document.getElementById(id),fmt=n=>Number(n).toLocaleString("en-US",{maximumFractionDigits:n>100?2:6});
-let ws=null,retry=null,renderTimer=null;
+let ws=null,retry=null,renderTimer=null;const lastDecisionCandle={},VIRTUAL_BALANCE=10000,RISK_FRACTION=0.01;
 function sigmoid(x){return 1/(1+Math.exp(-Math.max(-20,Math.min(20,x))))}
 function rawFeatures(rows,end){
  const out=[],start=end-20;
@@ -65,19 +64,47 @@ function render(){
  const ready=symbols.map(x=>state[x]).filter(Boolean);if(!ready.length)return;
  $("forecasts").innerHTML=ready.map(makeCard).join("");
  document.querySelectorAll("[data-load]").forEach(b=>b.addEventListener("click",()=>{const s=state[b.dataset.load],p=s.pred,side=p.up>.57&&p.ret>0.00015?"BUY":"SELL",entry=s.price,target=entry*Math.exp(p.ret),err=s.model.mae||Math.abs(p.ret)*.5,stop=side==="BUY"?entry*Math.exp(-Math.max(err,Math.abs(p.ret)*.5)):entry*Math.exp(Math.max(err,Math.abs(p.ret)*.5));$("pair").value=s.symbol;$("side").value=side;$("sl").value=stop.toFixed(8);$("tp").value=target.toFixed(8);$("msg").textContent="AI setup loaded. Review it before paper booking."}));
- renderPositions();estimate();
+ renderPositions();
 }
 function livePrice(p){return state[p.symbol]?.price||p.entry}
 function pnlAt(p,px){return (p.side==="BUY"?px-p.entry:p.entry-px)*p.qty}
 function pnl(p){return pnlAt(p,livePrice(p))}
 function money(v){return (v>=0?"+$":"-$")+Math.abs(v).toFixed(2)}
-function estimate(){const sym=$("pair").value,side=$("side").value,qty=+$("qty").value,lev=+$("leverage").value,entry=state[sym]?.price||0,sl=+$("sl").value,tp=+$("tp").value;if(!entry||qty<=0||!lev){["estProfit","estLoss","estMargin","estRoi"].forEach(id=>$(id).textContent="—");return}const margin=entry*qty/lev,profit=tp?pnlAt({side,entry,qty},tp):null,loss=sl?pnlAt({side,entry,qty},sl):null;$("estProfit").textContent=profit===null?"Set target":money(profit);$("estLoss").textContent=loss===null?"Set stop":money(loss);$("estMargin").textContent="$"+margin.toFixed(2);$("estRoi").textContent=profit===null?"—":(profit/margin*100).toFixed(2)+"%"}
+
+
+function makeAIDecision(symbol){
+ const s=state[symbol];if(!s)return;
+ const candle=String(s.decisionCandle);if(lastDecisionCandle[symbol]===candle)return;
+ lastDecisionCandle[symbol]=candle;
+ const up=s.pred.up,ret=s.pred.ret,err=Math.max(s.model.mae||0.0002,0.0002),confidence=Math.max(up,1-up);
+ let side="HOLD",reason="AI edge/confidence threshold not met";
+ if(up>=0.60&&ret>Math.max(0.0004,err*0.35)){side="BUY";reason="Bullish model edge confirmed"}
+ else if(up<=0.40&&ret< -Math.max(0.0004,err*0.35)){side="SELL";reason="Bearish model edge confirmed"}
+ const entry=s.price,lev=confidence>=0.72?5:3,stopDistance=Math.max(entry*err,entry*0.001),rewardDistance=Math.max(Math.abs(ret)*entry,stopDistance*1.6);
+ const sl=side==="BUY"?entry-stopDistance:entry+stopDistance,tp=side==="BUY"?entry+rewardDistance:entry-rewardDistance;
+ const existing=open.some(p=>p.symbol===symbol);
+ if(side!=="HOLD"&&!existing&&tp>0&&sl>0){
+  const riskCash=(VIRTUAL_BALANCE+closed.reduce((a,p)=>a+p.pnl,0))*RISK_FRACTION;
+  const qty=Math.min(riskCash/stopDistance,(VIRTUAL_BALANCE*lev)/entry);
+  if(Number.isFinite(qty)&&qty>0){
+   const trade={id:symbol+"-"+candle,symbol,side,qty,entry,sl,tp,leverage:lev,margin:entry*qty/lev,openedAt:new Date().toISOString(),decisionCandle:candle,modelConfidence:confidence};
+   open.push(trade);persist();
+   $("msg").textContent="AI DECISION: "+side+" "+symbol+" · Mock trade entered automatically at "+lev+"x.";
+   notifyResult("SANJU AI — "+side+" ENTRY",symbol+" mock trade opened. Entry $"+fmt(entry)+", SL $"+fmt(sl)+", TP $"+fmt(tp));
+   $("decisionLog").innerHTML="<b>Latest AI decision: "+side+" · "+symbol+"</b><p>Entry $"+fmt(entry)+" · SL $"+fmt(sl)+" · TP $"+fmt(tp)+"</p><p>Leverage "+lev+"x · Risk budget $"+riskCash.toFixed(2)+" · Model score "+(confidence*100).toFixed(1)+"%</p><small>Completed 15m candle · "+new Date(+candle).toLocaleString()+"</small>";
+   renderPositions();return;
+  }
+ }
+ $("msg").textContent="AI decision: HOLD / NO ENTRY for "+symbol+". "+reason+(existing?" · Existing position already open.":"");
+ $("decisionLog").innerHTML="<b>Latest AI decision: "+(existing?"MANAGE OPEN POSITION":"HOLD / NO TRADE")+" · "+symbol+"</b><p>Reason: "+reason+"</p><p>Model score "+(confidence*100).toFixed(1)+"% · Expected return "+(ret*100).toFixed(3)+"%</p><small>Completed 15m candle · "+new Date(+candle).toLocaleString()+"</small>";
+}
+
 function renderPositions(){
- $("count").textContent=open.length;
+ $("count").textContent=open.length;$("balance").textContent="$"+(VIRTUAL_BALANCE+closed.reduce((a,p)=>a+p.pnl,0)).toFixed(2);
  const u=open.reduce((a,p)=>a+pnl(p),0),totalClosed=closed.reduce((a,p)=>a+p.pnl,0);
  $("upnl").textContent=money(u);$("cpnl").textContent=money(totalClosed);
  $("positions").innerHTML=open.length?open.map((p,i)=>'<div class="position"><b>'+p.symbol+' · '+p.side+' · '+p.leverage+'x</b><p>Entry $'+fmt(p.entry)+' · Live $'+fmt(livePrice(p))+' · Qty '+p.qty+'</p><p>Margin $'+fmt(p.margin)+' · SL $'+fmt(p.sl)+' · TP $'+fmt(p.tp)+'</p><b>P&amp;L '+money(pnl(p))+'</b> <button data-close="'+i+'">Close</button></div>').join(""):"No open positions.";
- document.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>{const p=open.splice(+b.dataset.close,1)[0],exit=livePrice(p),result=pnlAt(p,exit);closed.unshift({...p,exit,pnl:result,closedAt:new Date().toISOString(),reason:"MANUAL"});persist();notifyResult(result>=0?"SANJU AI — MOCK WIN":"SANJU AI — MOCK LOSS",p.symbol+" closed. P&L "+money(result));renderPositions()}));
+
  $("history").innerHTML=closed.length?closed.slice(0,100).map(p=>'<div class="position"><b>'+p.symbol+' · '+p.side+' · '+(p.pnl>=0?"WIN":"LOSS")+'</b><p>Entry $'+fmt(p.entry)+' · Exit $'+fmt(p.exit)+' · Qty '+p.qty+' · Leverage '+p.leverage+'x</p><p>Margin $'+fmt(p.margin)+' · P&amp;L '+money(p.pnl)+'</p><small>'+new Date(p.closedAt).toLocaleString()+' · '+p.reason+'</small></div>').join(""):"No completed trades yet.";
  persist();
 }
@@ -96,17 +123,16 @@ async function trainAll(){
   for(const symbol of symbols){
    const res=await fetch("https://api.binance.com/api/v3/klines?symbol="+symbol+"&interval=15m&limit=1000");if(!res.ok)throw Error("Candle API HTTP "+res.status);
    const rows=await res.json();if(rows.length<150)throw Error("Insufficient history for "+symbol);
-   const samples=makeSamples(rows),model=trainNet(samples),last=rawFeatures(rows,rows.length-1),pred=model.predict(last);
-   state[symbol]={symbol,rows,model,pred,price:state[symbol]?.price||+rows[rows.length-1][4]};
+   const completed=rows.slice(0,-1),samples=makeSamples(completed),model=trainNet(samples),last=rawFeatures(completed,completed.length-1),pred=model.predict(last);
+   state[symbol]={symbol,rows:completed,model,pred,decisionCandle:completed[completed.length-1][6],price:state[symbol]?.price||+rows[rows.length-1][4]};
   }
-  render();$("status").textContent=ws&&ws.readyState===1?"● LIVE":"● AI MODELS READY";
+  render();for(const symbol of symbols)makeAIDecision(symbol);$("status").textContent=ws&&ws.readyState===1?"● LIVE · AI AUTO":"● AI MODELS READY";
  }catch(e){$("forecasts").innerHTML='<article class="card">AI training error: '+e.message+'</article>';$("status").textContent="● MODEL ERROR"}
 }
 $("refresh").addEventListener("click",trainAll);
-$("book").addEventListener("click",()=>{const symbol=$("pair").value,side=$("side").value,qty=+$("qty").value,entry=state[symbol]?.price,sl=+$("sl").value,tp=+$("tp").value;if(!entry||!Number.isFinite(qty)||qty<=0){$("msg").textContent="Wait for live price and enter a valid quantity.";return}if(!sl||!tp||(side==="BUY"?(sl>=entry||tp<=entry):(sl<=entry||tp>=entry))){$("msg").textContent="Enter valid stop loss and take profit on the correct side of entry.";return}const leverage=+$("leverage").value,margin=entry*qty/leverage;open.push({id:Date.now()+"-"+Math.random().toString(16).slice(2),symbol,side,qty,entry,sl,tp,leverage,margin,openedAt:new Date().toISOString()});persist();$("msg").textContent="Paper trade booked at "+leverage+"x. Estimated margin $"+margin.toFixed(2)+". No real order sent.";renderPositions()});
-["pair","side","qty","leverage","sl","tp"].forEach(id=>$(id).addEventListener("input",estimate));
 $("notify").addEventListener("click",async()=>{if(!("Notification" in window)){$("msg").textContent="This browser does not support notifications.";return}const permission=await Notification.requestPermission();$("msg").textContent=permission==="granted"?"Notifications enabled for mock WIN/LOSS.":"Notification permission was not granted."});
 window.addEventListener("online",connect);window.addEventListener("offline",()=>$("stream").textContent="Offline — check network connection");
 trainAll();connect();
+setInterval(trainAll,15*60*1000);
 setInterval(()=>{for(const p of [...open]){const px=state[p.symbol]?.price||p.entry,hit=p.side==="BUY"?(px<=p.sl||px>=p.tp):(px>=p.sl||px<=p.tp);if(hit){const exit=px,result=pnlAt(p,exit),won=result>=0,reason=p.side==="BUY"?(px<=p.sl?"STOP LOSS":"TAKE PROFIT"):(px>=p.sl?"STOP LOSS":"TAKE PROFIT");open.splice(open.indexOf(p),1);closed.unshift({...p,exit,pnl:result,closedAt:new Date().toISOString(),reason});persist();notifyResult(won?"SANJU AI — MOCK WIN":"SANJU AI — MOCK LOSS",p.symbol+" "+reason+" hit. P&L "+money(result))}}renderPositions()},1500);
 </script></body></html>
